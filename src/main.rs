@@ -1,5 +1,6 @@
 use scraper::{Html, Selector};
 use std::env;
+use std::time::Duration;
 
 const BASE_URL: &str = "https://www.torrentdownload.info";
 
@@ -13,12 +14,18 @@ struct Torrent {
     leechers: String,
 }
 
-fn search(query: &str) -> Vec<Torrent> {
-    let url = format!("{}/search?q={}", BASE_URL, urlencoding::encode(query));
-    let body = reqwest::blocking::Client::builder()
+fn http_client() -> reqwest::blocking::Client {
+    reqwest::blocking::Client::builder()
         .user_agent("Mozilla/5.0")
+        .timeout(Duration::from_secs(10))
         .build()
         .unwrap()
+}
+
+fn search(query: &str) -> Vec<Torrent> {
+    let client = http_client();
+    let url = format!("{}/search?q={}", BASE_URL, urlencoding::encode(query));
+    let body = client
         .get(&url)
         .send()
         .expect("request failed")
@@ -31,7 +38,8 @@ fn search(query: &str) -> Vec<Torrent> {
     let cat_sel = Selector::parse("div.tt-name span.smallish").unwrap();
     let td_sel = Selector::parse("td").unwrap();
 
-    doc.select(&row_sel)
+    let results: Vec<Torrent> = doc
+        .select(&row_sel)
         .filter_map(|row| {
             let link = row.select(&link_sel).next()?;
             let href = link.value().attr("href")?;
@@ -53,7 +61,8 @@ fn search(query: &str) -> Vec<Torrent> {
                 .unwrap_or_default();
 
             let tds: Vec<_> = row.select(&td_sel).collect();
-            let td_text = |i: usize| tds.get(i).map(|t| t.text().collect::<String>()).unwrap_or_default();
+            let td_text =
+                |i: usize| tds.get(i).map(|t| t.text().collect::<String>()).unwrap_or_default();
             let date = td_text(1);
             let size = td_text(2);
             let seeds = td_text(3);
@@ -61,7 +70,9 @@ fn search(query: &str) -> Vec<Torrent> {
 
             Some(Torrent { title, hash, category, date, size, seeds, leechers })
         })
-        .collect()
+        .collect();
+
+    results
 }
 
 fn magnet(t: &Torrent) -> String {
@@ -101,23 +112,23 @@ fn main() {
         std::process::exit(1);
     }
 
-    for t in &results {
+    for (i, t) in results.iter().enumerate() {
         let link = if use_torrent { torrent_url(t) } else { magnet(t) };
-        println!("{}", t.title);
+        println!("{}. {}", i + 1, t.title);
         let mut meta = Vec::new();
         let size = t.size.trim();
+        let date = t.date.trim();
         let seeds = t.seeds.trim();
         let leechers = t.leechers.trim();
-        let date = t.date.trim();
         let category = t.category.trim();
-        if !size.is_empty() { meta.push(format!("size={size}")); }
-        if !seeds.is_empty() { meta.push(format!("seeds={seeds}")); }
-        if !leechers.is_empty() { meta.push(format!("leechers={leechers}")); }
-        if !date.is_empty() { meta.push(format!("date={date}")); }
-        if !category.is_empty() { meta.push(format!("cat={category}")); }
+        if !size.is_empty() { meta.push(size.to_string()); }
+        if !date.is_empty() { meta.push(date.to_string()); }
+        if !seeds.is_empty() { meta.push(format!("{seeds} seeds")); }
+        if !leechers.is_empty() { meta.push(format!("{leechers} leech")); }
+        if !category.is_empty() { meta.push(format!("[{category}]")); }
         if !meta.is_empty() {
-            println!("  {}", meta.join(" "));
+            println!("   {}", meta.join(" · "));
         }
-        println!("  {}\n", link);
+        println!("{}\n", link);
     }
 }
